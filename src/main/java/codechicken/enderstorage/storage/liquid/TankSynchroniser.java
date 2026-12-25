@@ -2,9 +2,14 @@ package codechicken.enderstorage.storage.liquid;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map.Entry;
+import java.util.Set;
 
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
 import net.minecraftforge.event.world.WorldEvent;
 import net.minecraftforge.fluids.FluidStack;
 
@@ -15,6 +20,7 @@ import codechicken.core.ClientUtils;
 import codechicken.core.ServerUtils;
 import codechicken.core.fluid.FluidUtils;
 import codechicken.enderstorage.api.EnderStorageManager;
+import codechicken.enderstorage.common.ItemEnderStorage;
 import codechicken.enderstorage.internal.EnderStorageCPH;
 import codechicken.enderstorage.internal.EnderStorageSPH;
 import codechicken.lib.math.MathHelper;
@@ -23,6 +29,7 @@ import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.PlayerEvent.PlayerChangedDimensionEvent;
 import cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedInEvent;
 import cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedOutEvent;
+import cpw.mods.fml.common.gameevent.PlayerEvent.PlayerRespawnEvent;
 import cpw.mods.fml.common.gameevent.TickEvent.ClientTickEvent;
 import cpw.mods.fml.common.gameevent.TickEvent.Phase;
 import cpw.mods.fml.common.gameevent.TickEvent.ServerTickEvent;
@@ -116,6 +123,8 @@ public class TankSynchroniser {
 
     public static class PlayerItemTankCache {
 
+        private static final int MAX_WAITING = 256;
+
         private boolean client;
         private HashMap<String, PlayerItemTankState> tankStates = new HashMap<>();
         // client
@@ -123,6 +132,9 @@ public class TankSynchroniser {
         private HashSet<String> a_visible;
         // server
         private EntityPlayerMP player;
+        // tanks of other players in view, tracked once the player holds them
+        private final Set<String> waiting = new HashSet<>();
+        private int ticks;
 
         public PlayerItemTankCache(EntityPlayerMP player) {
             this.player = player;
@@ -158,6 +170,8 @@ public class TankSynchroniser {
         }
 
         public void update() {
+            if (!waiting.isEmpty() && ++ticks % 20 == 0) trackHeld();
+
             for (Entry<String, PlayerItemTankState> entry : tankStates.entrySet()) entry.getValue().update(client);
 
             if (client) {
@@ -195,9 +209,43 @@ public class TankSynchroniser {
 
         public void handleVisiblityPacket(PacketCustom packet) {
             int k = packet.readUShort();
-            for (int i = 0; i < k; i++) track(packet.readUShort(), packet.readString(), true);
+            for (int i = 0; i < k; i++) {
+                int freq = packet.readUShort();
+                String owner = packet.readString();
+                if (freq > 0xFFF) continue;
+                if (owner.equals("global") || owner.equals(player.getCommandSenderName())) track(freq, owner, true);
+                else if (waiting.size() < MAX_WAITING) waiting.add(key(freq, owner));
+            }
+            if (!waiting.isEmpty()) trackHeld();
+
             k = packet.readUShort();
-            for (int i = 0; i < k; i++) track(packet.readUShort(), packet.readString(), false);
+            for (int i = 0; i < k; i++) {
+                int freq = packet.readUShort();
+                String owner = packet.readString();
+                waiting.remove(key(freq, owner));
+                track(freq, owner, false);
+            }
+        }
+
+        private void trackHeld() {
+            trackHeld(player.inventory.getItemStack());
+            trackHeld(player.inventoryContainer);
+            if (player.openContainer != player.inventoryContainer) trackHeld(player.openContainer);
+        }
+
+        private void trackHeld(Container container) {
+            for (Slot slot : (List<Slot>) container.inventorySlots) {
+                // not the ones that only show an item
+                if (slot.getHasStack() && slot.canTakeStack(player)) trackHeld(slot.getStack());
+            }
+        }
+
+        private void trackHeld(ItemStack stack) {
+            if (stack == null || !(stack.getItem() instanceof ItemEnderStorage)) return;
+            ItemEnderStorage item = (ItemEnderStorage) stack.getItem();
+            int freq = item.getFreq(stack);
+            String owner = item.getOwner(stack);
+            if (waiting.remove(key(freq, owner))) track(freq, owner, true);
         }
     }
 
@@ -246,6 +294,15 @@ public class TankSynchroniser {
     public void onPlayerChangedDimension(PlayerChangedDimensionEvent event) {
         playerItemTankStates
                 .put(event.player.getCommandSenderName(), new PlayerItemTankCache((EntityPlayerMP) event.player));
+    }
+
+    @SubscribeEvent
+    public void onPlayerRespawn(PlayerRespawnEvent event) {
+        EntityPlayerMP player = (EntityPlayerMP) event.player;
+        PlayerItemTankCache cache = playerItemTankStates.get(player.getCommandSenderName());
+        // the client only starts over when it changes world
+        if (cache != null && cache.player.worldObj == player.worldObj) cache.player = player;
+        else playerItemTankStates.put(player.getCommandSenderName(), new PlayerItemTankCache(player));
     }
 
     @SubscribeEvent
