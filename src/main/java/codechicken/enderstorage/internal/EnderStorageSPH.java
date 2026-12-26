@@ -48,13 +48,13 @@ public class EnderStorageSPH implements IServerPacketHandler {
         if (global) {
             // If the player is not an OP and allPlayerCanSeePublicInventory is not turned on, the global channel
             // returns nothing
-            if (!EnderStorage.allPlayerCanSeePublicInventory && MinecraftServer.getServer().getConfigurationManager()
-                    .func_152603_m().func_152700_a(sender.getDisplayName()) == null) {
+            if (!EnderStorage.allPlayerCanSeePublicInventory
+                    && !MinecraftServer.getServer().getConfigurationManager().func_152596_g(sender.getGameProfile())) {
                 return;
             }
             owner = "global";
         } else {
-            owner = sender.getDisplayName();
+            owner = sender.getCommandSenderName();
         }
 
         PacketCustom res = new PacketCustom(channel, 7);
